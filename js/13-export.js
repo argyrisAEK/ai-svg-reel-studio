@@ -50,7 +50,7 @@
       if (sound) output.addAudioTrack(sound);
       live?.pause();
       state.offline = audio ? { samples: audio.getChannelData(0), rate: audio.sampleRate } : {};
-      const clock = { currentTime: 0, paused: false };
+      const clock = { currentTime: 0, paused: false, duration }; // ό,τι διαβάζει η σχεδίαση από τον ήχο
       if (live) state.audioEl = clock;
       state.transition = state.test = null;
       state.smoothAt = undefined;
