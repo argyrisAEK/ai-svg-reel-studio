@@ -38,8 +38,9 @@
       const beat = state.draft[i], made = state.beats[i];
       if (state.audioEl && made && made.text === beat.text.trim() && (made.action === "enter") === (beat.action === "enter")) {
         await loadProps([beat]);
-        Object.assign(made, { action: beat.action, then: beat.then, energy: beat.energy, prop: beat.prop, prop2: beat.prop2, set: beat.set });
+        Object.assign(made, { action: beat.action, then: beat.then, energy: beat.energy, prop: beat.prop, prop2: beat.prop2, info: normalizeInfo(beat.info), set: beat.set });
         timeProps(made, state.words);
+        timeInfo(made, state.words);
         state.audioEl.currentTime = made.start;
         await state.audioEl.play();
         return;
@@ -73,10 +74,15 @@
               btn("✕", () => { beats.splice(i, 1); redraw(); }, "Remove scene"))),
           box,
           select("Movement", i ? Object.fromEntries(Object.entries(ACTION_NAMES).filter(([k]) => k !== "enter")) : ACTION_NAMES, beat.action, (v) => { beat.action = v; }),
-          select("Then (optional)", { "": "None", ...MOVES }, beat.then, (v) => { beat.then = v; }),
+          select("Then (optional)", { "": "None", ...MOVES, walk: "Walking", run: "Running" }, beat.then, (v) => { beat.then = v; }),
           select("Energy", { normal: "Normal", calm: "Calm", energetic: "Energetic" }, beat.energy, (v) => { beat.energy = v; }),
           objectRow("prop", "Object (English)"),
           objectRow("prop2", "Second object (optional)"),
+          select("Info card", INFO_TYPES, beat.info?.type || "", (v) => { beat.info = v ? { type: v, items: beat.info?.items || [] } : null; redraw(); }),
+          ...(beat.info ? [el("label", { textContent: "Card text (separate with |)" }, (() => {
+            const input = el("input", { value: beat.info.items.join(" | "), placeholder: beat.info.type === "step" ? "1 | Set a boundary" : beat.info.type === "number" ? "80% | sleep too little" : "First | Second", onchange: () => { beat.info.items = input.value.split("|").map((x) => x.trim()).filter(Boolean).slice(0, 3); } });
+            return input;
+          })())] : []),
           select("Background", { studio: "Studio", office: "Office", outdoor: "Outdoors", kitchen: "Kitchen", bedroom: "Bedroom", plain: "Plain" }, beat.set, (v) => { beat.set = v; }),
           btn("▶ Preview scene", () => previewScene(i).catch(fail)));
       });
