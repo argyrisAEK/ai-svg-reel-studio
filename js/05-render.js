@@ -83,9 +83,10 @@
         acting(p, time);
         sceneMotion(p);
         const first = state.beats[0];
-        if (state.audioEl && first?.action === "enter" && state.audioEl.currentTime < ENTER_SECONDS) p.mouth.sy = 0.3;
+        const now = state.audioEl?.currentTime;
+        if (state.audioEl && ((first?.action === "enter" && now < ENTER_SECONDS) || (state.mixed && !speaking(now)))) p.mouth.sy = 0.3; // η μουσική δεν ανοίγει το στόμα
       }
-      if (!editing) { coordinate(p, time); pointAtProp(p); smoothPose(p); }
+      if (!editing) { coordinate(p, time); pointAtProp(p); smoothPose(p, time); }
       const zoom = editing ? 1 : camera();
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       drawBackdrop(time, MOODS[state.beats[beatIndex()]?.bg] || ["#0f172a", "#06090f"], zoom);
@@ -156,6 +157,7 @@
         if (state.showPivots) { ctx.fillStyle = "#fbbf24"; ctx.beginPath(); ctx.arc(0, 0, 5, 0, Math.PI * 2); ctx.fill(); }
       }
       drawProp();
+      drawInfo();
       drawCaptions(time);
       state.world = world;
       if (editing) {
