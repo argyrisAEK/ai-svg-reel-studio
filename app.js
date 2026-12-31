@@ -199,9 +199,11 @@ DIRECTION for each scene:
 - Vary actions, never the same twice in a row; keep celebrate, facepalm and yawn for scenes that really call for them.
 - emotion matches the words. camera is "wide" for enter, wave and celebrate, "close" for emphasis, never the same three times in a row.
 - prop: only where an object really helps (about half the scenes), otherwise null. name is a concrete drawable object in English, emoji is its fallback, place is left or right, size small|medium|large, enter pop|slide|drop, word is the exact word of the spoken text when it should appear, point is true if the presenter should point at it. bg fits the mood.
+- Objects must be simple, instantly recognisable symbols (a stop sign, a phone, a door), never unusual or abstract things.
+- info: optional on-screen card, only for facts that are literally in the sentence: {"type":"number","items":["80%","short label"]}, {"type":"list","items":["a","b","c"]} or {"type":"compare","items":["A","B"]}. Very short items. Never invent numbers. In a numbered tips video give every tip {"type":"step","items":["1","short title"]}. Otherwise null.
 - prop2 is optional: a second object with the same fields, only when the sentence compares or names two things; give it its own word and the opposite place. Otherwise null.
 - set is the one location for the whole video, chosen from the topic: office (work, money, productivity, technology), outdoor (nature, exercise, travel, fresh air), kitchen (food, cooking, nutrition), bedroom (sleep, rest, evening routines, relaxation), studio (anything else). Pick the most specific one.
-Return {"hook":"on-screen title, max 6 words","set":"studio|office|outdoor|kitchen|bedroom","beats":[{"text":"...","action":"...","then":"optional second action for a long sentence","emotion":"neutral|happy|surprised|sleepy|thinking","camera":"wide|close","prop":{"name":"alarm clock","emoji":"⏰","place":"left","size":"medium","enter":"drop","word":"...","point":true},"prop2":null,"energy":"calm|normal|energetic","bg":"day|night|energy|calm"}]}` }
+Return {"hook":"on-screen title, max 6 words","set":"studio|office|outdoor|kitchen|bedroom","beats":[{"text":"...","action":"...","then":"optional second action for a long sentence","emotion":"neutral|happy|surprised|sleepy|thinking","camera":"wide|close","prop":{"name":"alarm clock","emoji":"⏰","place":"left","size":"medium","enter":"drop","word":"...","point":true},"prop2":null,"info":null,"energy":"calm|normal|energetic","bg":"day|night|energy|calm"}]}` }
       ], true));
       // FIX: validate beats types
       const beats = (Array.isArray(data.beats) ? data.beats : [])
@@ -214,6 +216,7 @@ Return {"hook":"on-screen title, max 6 words","set":"studio|office|outdoor|kitch
           camera: b.camera === "close" ? "close" : "wide",
           prop: normalizeProp(b.prop),
           prop2: normalizeProp(b.prop2),
+          info: normalizeInfo(b.info),
           energy: ["calm","energetic"].includes(b.energy) ? b.energy : "normal",
           bg: ["day","night","energy","calm"].includes(b.bg) ? b.bg : "day",
           set: SETS[data.set] ? data.set : "studio"
@@ -315,16 +318,22 @@ Return {"hook":"on-screen title, max 6 words","set":"studio|office|outdoor|kitch
       throwIfCancelled();
       setStage(2);
       const lead = beats[0].action === "enter" ? ENTER_SECONDS : 0;
-      await useAudio(lead ? padStart(decoded, lead) : blob);
-      state.words = timeWords(script, secs).map((x) => ({ ...x, start: x.start + lead, end: x.end + lead }));
+      const timed = await timedWords(script, blob, secs);
+      throwIfCancelled();
+      const words = timed.map((x) => ({ ...x, start: x.start + lead, end: x.end + lead }));
       secs += lead;
       let word = 0;
       state.beats = beats.map((b) => {
-        const start = word ? state.words[Math.min(word, state.words.length - 1)].start : 0;
+        const start = word ? words[Math.min(word, words.length - 1)].start : 0;
         word += b.text.split(/\s+/).length;
         return { ...b, start };
       });
-      for (const b of state.beats) timeProps(b, state.words);
+      for (const b of state.beats) { timeProps(b, words); timeInfo(b, words); }
+      const mixed = await mixAudio(decoded, lead, words, state.beats);
+      const planned = state.beats;
+      await useAudio(mixed || (lead ? padStart(decoded, lead) : blob));
+      state.words = words;
+      state.beats = planned;
       const windows = (action) => state.beats.filter((b) => b.action === action).map((b) => [b.start + 0.1, b.start + 2]);
       $("duration").value = secs.toFixed(1);
       applyRig({
@@ -430,7 +439,10 @@ Return {"hook":"on-screen title, max 6 words","set":"studio|office|outdoor|kitch
         const recorder = new MediaRecorder(stream, { mimeType: type, videoBitsPerSecond: 8e6 });
         const chunks = [];
         recorder.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
-        const done = new Promise((r) => (recorder.onstop = r));
+        const done = new Promise((resolve, reject) => {
+          recorder.onstop = resolve;
+          recorder.onerror = (e) => reject(new Error("Recording failed: " + (e.error?.message || "unknown error")));
+        });
         const secs = a && Number.isFinite(a.duration) ? a.duration : state.rig.duration;
         state.playing = true;
         state.time = 0;
@@ -444,11 +456,10 @@ Return {"hook":"on-screen title, max 6 words","set":"studio|office|outdoor|kitch
         }
         setStatus(`Recording your reel for ${secs.toFixed(1)}s. Keep this tab open…`);
         recorder.start();
-        await new Promise((r) => setTimeout(r, secs * 1000 + 150));
-        recorder.stop();
+        await Promise.race([done, new Promise((r) => setTimeout(r, secs * 1000 + 150))]);
+        if (recorder.state !== "inactive") recorder.stop();
         await done;
         setStatus("Finishing your video file…");
-        if (a && state._exportLoop !== undefined) a.loop = state._exportLoop;
         const blob = new Blob(chunks, { type: type.split(";")[0] });
         const link = $("downloadLink");
         // FIX: revoke παλιό URL
@@ -460,6 +471,7 @@ Return {"hook":"on-screen title, max 6 words","set":"studio|office|outdoor|kitch
         if (!type.startsWith("video/mp4")) log("This browser records only WebM. For MP4, open the app in Chrome, Edge, or Safari.");
         setStatus("Export complete.", "ok");
       } finally {
+        if (a && state._exportLoop !== undefined) { a.loop = state._exportLoop; state._exportLoop = undefined; }
         state.exporting = false;
       }
     }, $("btnExport"));
