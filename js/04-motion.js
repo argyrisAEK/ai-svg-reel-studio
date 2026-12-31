@@ -26,7 +26,14 @@
     }
 
     // Παλάμες σχεδιασμένες από την εφαρμογή. Τα δάχτυλα κοιτούν προς +y, ο αντίχειρας προς το σώμα.
-    const FINGERS = { open: [1, 1, 1, 1], relaxed: [0.55, 0.6, 0.55, 0.45], fist: [0, 0, 0, 0], point: [1, 0, 0, 0], one: [1, 0, 0, 0], two: [1, 1, 0, 0], three: [1, 1, 1, 0], thumb: [0, 0, 0, 0] };
+    const FINGERS = { four: [1, 1, 1, 1], open: [1, 1, 1, 1], relaxed: [0.55, 0.6, 0.55, 0.45], fist: [0, 0, 0, 0], point: [1, 0, 0, 0], one: [1, 0, 0, 0], two: [1, 1, 0, 0], three: [1, 1, 1, 0], thumb: [0, 0, 0, 0] };
+    // Ο αριθμός που λέει η πρόταση της σκηνής (1 έως 5)
+    function spokenNumber() {
+      const names = { one: 1, first: 1, two: 2, second: 2, three: 3, third: 3, four: 4, fourth: 4, five: 5, fifth: 5, "1": 1, "2": 2, "3": 3, "4": 4, "5": 5 };
+      const words = (state.beats[beatIndex()]?.text || "").toLowerCase().split(/[^a-z0-9]+/);
+      return names[words.find((w) => names[w])] || 1;
+    }
+
     function drawHand(matrix, id, n, pose) {
       const shape = FINGERS[pose.hand] ? pose.hand : "relaxed";
       const at = matrix.transformPoint(new DOMPoint(n.wrist[0] - n.pivot[0], n.wrist[1] - n.pivot[1]));
@@ -43,7 +50,7 @@
         if (!curled && length) bones.push([x, 12, x * 1.12, 15 + 12 * length, 5.4]);
       });
       if (shape === "thumb") bones.push([3, 8, 4, -8, 7.5]);
-      else if (shape !== "fist") bones.push([5, 7, 13, shape === "open" ? 15 : 18, 6]);
+      else if (!["fist", "one", "two", "three", "four"].includes(shape)) bones.push([5, 7, 13, shape === "open" ? 15 : 18, 6]);
       // Πρώτα το απαλό περίγραμμα και μετά το δέρμα, ώστε να μη φαίνονται εσωτερικές γραμμές
       for (const [color, extra] of [["rgba(120,60,30,0.55)", 2.6], [n.skin, 0]]) {
         ctx.strokeStyle = ctx.fillStyle = color; ctx.lineCap = "round";
@@ -247,7 +254,7 @@
       if (name === "like") { arm(S("r"), [0.55 * (flip ? -1 : 1), 1.9 * (flip ? -1 : 1)]); hand("r", "thumb"); to("head", "r", 0.08 * (flip ? -1 : 1)); }
       if (name === "explain" || name === "shrug") hands("open", 0.45);
       if (name === "celebrate" || name === "excited") hands("fist");
-      if (name === "count") hand("r", ["one", "two", "three"][Math.floor(t / 0.65) % 3]);
+      if (name === "count") hand("r", ["one", "two", "three", "four", "open"][spokenNumber() - 1]);
       if (name === "stop") hand("r", "open", 0.35);
       if (name === "heart") hands("open");
       if (name === "no") hand("r", "point", 0.35 * beat(12));
@@ -299,16 +306,18 @@
     }
 
     // Ομαλή μετάβαση ανάμεσα σε όλες τις κινήσεις και τις σκηνές
-    function smoothPose(p) {
+    function smoothPose(p, time) {
       if (state.noSmooth) return;
-      const now = performance.now(), dt = Math.min(0.1, (now - (state.smoothAt || now)) / 1000);
-      state.smoothAt = now;
-      const memory = (state.smooth ??= {}), alpha = 1 - Math.exp(-dt / 0.08);
+      // χρόνος του βίντεο: ίδια κίνηση σε οποιοδήποτε frame rate
+      const dt = time - (state.smoothAt ?? time);
+      state.smoothAt = time;
+      const memory = (state.smooth ??= {}), alpha = dt > 0 && dt < 0.25 ? 1 - Math.exp(-dt / 0.08) : 1;
       for (const [id, pose] of Object.entries(p)) {
         if (id === "eyes" || id === "mouth") continue;
         for (const prop of ["r", "x", "y", "slideX", "sy", "wrist"]) {
           const key = id + prop, target = pose[prop] ?? (prop === "sy" ? 1 : 0), last = memory[key] ?? target;
-          pose[prop] = memory[key] = Math.abs(target - last) > 90 ? target : last + (target - last) * alpha;
+          // το βάδισμα είναι ήδη συνεχές: η εξομάλυνση θα έκοβε το εύρος του
+          pose[prop] = memory[key] = pose.raw || Math.abs(target - last) > 90 ? target : last + (target - last) * alpha;
         }
       }
     }
@@ -344,4 +353,3 @@
       if (b.emotion === "thinking") p.head.r -= 0.16 * k;
       // emotion μπορεί να ξεφύγει λίγο — ok (είναι cosmetic)
     }
-
