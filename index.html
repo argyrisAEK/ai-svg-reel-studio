@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI Reel Studio</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="theme.css">
+</head>
+<body>
+  <div class="app">
+    <div class="card editor-card">
+      <header class="studio-header">
+        <div class="brand-mark" aria-hidden="true">R</div>
+        <div><h1>AI Reel Studio</h1><p>Create your next reel.</p></div>
+      </header>
+
+      <ol class="workflow-progress" aria-label="Reel creation progress">
+        <li class="workflow-step is-current" data-workflow-step="1"><span class="step-number">1</span><span>Character</span></li>
+        <li class="workflow-step" data-workflow-step="2"><span class="step-number">2</span><span>Script</span></li>
+        <li class="workflow-step" data-workflow-step="3"><span class="step-number">3</span><span>Video</span></li>
+      </ol>
+
+      <details id="connect" open>
+        <summary>API key and models</summary>
+        <label for="apiKey">Pollinations API key</label>
+        <input id="apiKey" type="password" placeholder="sk_..." autocomplete="off" />
+        <p class="hint">Get a key at <a href="https://enter.pollinations.ai" target="_blank" rel="noopener">enter.pollinations.ai</a>. It is kept only until you close or reload the page.</p>
+        <label for="model">Text model (script, characters, objects)</label>
+        <select id="model">
+          <option value="openai/gpt-6-luna">GPT-6 Luna · fast, lowest cost</option>
+          <option value="openai/gpt-6.1-terra">GPT-6.1 Terra · balanced</option>
+          <option value="openai/gpt-6.2-sol">GPT-6.2 Sol · best quality</option>
+        </select>
+        <label for="ttsModel">Voice model</label>
+        <select id="ttsModel">
+          <option value="openai/tts-1">TTS-1 · standard</option>
+          <option value="openai/tts-1-hd">TTS-1 HD · higher quality</option>
+        </select>
+      </details>
+
+      <section data-panel="1">
+      <h2>Choose your presenter</h2>
+      <div id="gallery"></div>
+      <div class="legacy"><select id="charSelect"><option value="">— none —</option></select>
+      <div class="row" style="margin-top:6px;">
+        <button id="btnLoad" class="secondary">Load</button>
+        <button id="btnDelete" class="secondary">Delete</button>
+      </div>
+      <div class="row" style="margin-top:6px;">
+        <button id="btnRename" class="secondary">Rename</button>
+        <button id="btnSave" class="secondary">Save as…</button>
+      </div></div>
+      <h2>Or create a new one</h2>
+      <label for="charPrompt">Describe your character (English works best)</label>
+      <textarea id="charPrompt">A friendly coach, flat vector style, teal hoodie, rounded limbs, front-facing.</textarea>
+            <div class="btns">
+        <button id="btnSvgOnly">Create character</button>
+        <button id="btnDemo" class="legacy">Nikos</button>
+        <button id="btnDemoF" class="legacy">Eleni</button>
+      </div>
+
+      <div class="btns"><button data-go="2" style="grid-column:1/-1">Continue to script</button></div>
+      </section>
+
+      <section data-panel="2" hidden>
+      <h2>Write your script</h2>
+      <label for="topic">Topic</label>
+      <input id="topic" placeholder="e.g. 3 habits that ruin your sleep" />
+      <div id="examples" aria-label="Example topics"></div>
+      <label for="voice" style="margin-top:8px;">Voice</label>
+      <select id="voice"><option>nova</option><option>alloy</option><option>echo</option><option>fable</option><option>onyx</option><option>shimmer</option></select>
+      <label for="reelLength" style="margin-top:8px;">Approx. length</label>
+      <select id="reelLength"><option value="15">15s · one tip</option><option value="30" selected>30s · recommended</option><option value="45">45s · story or list</option></select>
+      <div class="btns"><button id="btnReel">Write script</button></div>
+      <div id="draft" hidden>
+        <p class="hint">Edit anything you like. Clear a box to remove a scene.</p>
+        <label for="draftHook">Title</label>
+        <input id="draftHook" />
+        <div id="draftBeats"></div>
+        <div class="btns"><button id="btnVoice">Voice & video</button></div>
+      </div>
+      <div class="btns"><button class="secondary" data-go="1">← Character</button></div>
+      </section>
+
+      <section data-panel="3" hidden>
+      <h2>Your video</h2>
+      <p class="hint">Watch the preview, then press “Download video”. The export takes as long as the video itself.</p>
+      <div class="btns"><button class="secondary" data-go="2">← Edit script</button></div>
+      </section>
+
+      <div id="progress" role="status" hidden><div id="progressText"></div><ul id="stages"></ul><button id="btnCancel" class="secondary">Cancel</button></div>
+
+      <details>
+        <summary>API connection settings</summary>
+        <label for="endpoint">Endpoint</label>
+        <input id="endpoint" value="https://gen.pollinations.ai/v1" />
+        <p class="hint">A custom endpoint receives your API key. Only use a host you trust.</p>
+      </details>
+
+      <label class="dev-toggle"><input id="devMode" type="checkbox"> Developer mode</label>
+
+      <details class="dev-only">
+        <summary>Advanced</summary>
+        <h2>Looping animation (without script)</h2>
+        <p class="hint">A repeating movement for a video with no script.</p>
+        <p class="hint" id="loopNote" hidden>Locked because you have a scripted video. Reload the page to use it.</p>
+        <label for="motionPreset">Motion style</label>
+        <select id="motionPreset">
+          <option value="explainer talk & gesture">Explainer talk &amp; gesture</option>
+          <option value="energetic bounce & wave">Energetic bounce &amp; wave</option>
+          <option value="calm breathing & nod">Calm breathing &amp; nod</option>
+          <option value="walk cycle">Walk cycle</option>
+          <option value="run cycle">Run cycle</option>
+          <option value="present & point">Present &amp; point</option>
+        </select>
+        <label for="duration">Duration (sec)</label>
+        <input id="duration" type="number" value="3.6" min="1" max="90" step="0.2" />
+        <label for="hookText">On-screen title</label>
+        <input id="hookText" value="" />
+        <div class="btns"><button id="btnRigOnly" class="secondary">AI motion (no voice)</button></div>
+        <label for="audioFile">Your audio</label>
+        <input id="audioFile" type="file" accept="audio/*" />
+        <h2>Try a gesture</h2>
+        <p class="hint">Plays once, to check how your character moves. It does not change the video.</p>
+        <label for="testMove">Gesture</label>
+        <select id="testMove"><option value="">Choose...</option></select>
+        <button id="btnPivots" class="secondary">Show joints</button>
+        <div class="tabs">
+          <button class="secondary active" data-tab="svg">SVG</button>
+          <button class="secondary" data-tab="rig">Rig JSON</button>
+          <button class="secondary" data-tab="log">Log</button>
+        </div>
+        <textarea id="svgOut" aria-label="Character SVG source" style="margin-top:6px;"></textarea>
+        <textarea id="rigOut" aria-label="Character rig JSON" style="display:none; margin-top:6px;"></textarea>
+        <div id="logOut" class="log" style="display:none; margin-top:6px;"></div>
+      </details>
+
+      <details id="rigCalibration" class="dev-only" hidden>
+        <summary>Fix joints</summary>
+        <button id="btnEditJoints" class="secondary">Edit joints with mouse</button>
+        <p class="hint">Drag a dot on the character to move a joint and test its bend. Then click “Save to character.”</p>
+        <label for="bendTest">Test the selected joint bend</label>
+        <input id="bendTest" type="range" min="-1.6" max="1.6" step="0.05" value="0" />
+        <button id="btnResetJoints" class="secondary">Reset joints</button>
+        <p class="hint">Check and adjust pivots before animation. Automatic positions are suggestions, not guaranteed anatomical detection.</p>
+        <div class="btns">
+          <button id="btnSuggestPivots" class="secondary">Analyze / suggest pivots</button>
+          <button id="btnApplyAllPivots" class="secondary" disabled>Apply all</button>
+        </div>
+        <label for="calibrationPart" style="margin-top:8px;">Body part / joint</label>
+        <select id="calibrationPart" aria-describedby="selectedJoint"><option value="">Load a character first</option></select>
+        <p id="selectedJoint" class="selected-joint" aria-live="polite">Selected joint: <strong id="selectedJointName">None</strong></p>
+        <div class="row" style="margin-top:8px;">
+          <div><label for="pivotX">Pivot X</label><input id="pivotX" type="number" step="0.1" disabled /></div>
+          <div><label for="pivotY">Pivot Y</label><input id="pivotY" type="number" step="0.1" disabled /></div>
+        </div>
+        <div class="btns">
+          <button id="btnApplyPivot" class="secondary" disabled>Apply pivot</button>
+          <button id="btnSaveCalibrated" class="secondary" disabled>Save to character</button>
+        </div>
+        <div id="calibrationReport" class="log" style="margin-top:8px;">No analysis yet.</div>
+      </details>
+    </div>
+
+    <div class="card stage-wrap">
+      <div class="preview-heading"><h2>Preview</h2><span>VERTICAL · 9:16</span></div>
+      <div id="status" class="status" role="status" aria-live="polite">Choose or create a character to begin.</div>
+      <div class="canvas-box">
+        <canvas id="reelCanvas" width="720" height="1280" role="img" aria-label="Animated vertical video preview"></canvas>
+      </div>
+      <div class="seek-row">
+        <span id="timeLabel">0.0s</span>
+        <input id="seek" type="range" min="0" max="1" step="0.01" value="0" aria-label="Preview playback position" />
+        <span id="durLabel">0.0s</span>
+      </div>
+      <div class="controls-bar">
+        <button id="btnPlay" class="secondary">Pause / resume</button>
+        <button id="btnExport">Download video</button>
+      </div>
+      <a id="downloadLink" style="display:none; color:var(--accent); font-size:0.85rem;">Download video</a>
+    </div>
+  </div>
+
+  <!-- Load in order: classic scripts share the app scope; app.js initializes last. -->
+  <script src="js/01-foundation.js"></script>
+  <script src="js/02-character.js"></script>
+  <script src="js/03-calibration.js"></script>
+  <script src="js/04-motion.js"></script>
+  <script src="js/10-gait.js"></script>
+  <script src="js/11-stage.js"></script>
+  <script src="js/05-render.js"></script>
+  <script src="js/06-workflows.js"></script>
+  <script src="js/07-props.js"></script>
+  <script src="js/08-ux.js"></script>
+  <script src="app.js"></script>
+  <script src="js/09-cards.js"></script>
+</body>
+</html>
