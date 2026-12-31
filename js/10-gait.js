@@ -7,10 +7,12 @@
     // Οθόνη αριστερά: arm_r + πόδι _l. Οθόνη δεξιά: arm_l + πόδι _r.
     function gait(p, phase, run, weight = 1) {
       const s = Math.sin(phase);
+      if (weight > 0) { p.hip ??= {}; p.hip.raw = true; }
       const set = (part, prop, v) => {
         p[part] ??= {};
         const cur = p[part][prop] ?? (prop === "sy" ? 1 : 0);
         p[part][prop] = cur + (v - cur) * weight;
+        if (weight > 0) p[part].raw = true;
       };
       // out: +1 σημαίνει "προς τα έξω" για το arm_r, -1 για το arm_l
       for (const [arm, out, f] of [["r", 1, -s], ["l", -1, s]]) {
@@ -59,9 +61,16 @@
     // Περπάτημα/τρέξιμο σε σκηνή με ομιλία. Επιστρέφει πόσο "προχωράει" ο χαρακτήρας.
     function sceneStride() {
       const i = beatIndex(), b = state.beats[i];
-      if (!state.audioEl || !b || (b.action !== "walk" && b.action !== "run")) return null;
+      if (!state.audioEl || !b) return null;
+      const moving = (a) => a === "walk" || a === "run";
       const now = state.audioEl.currentTime, end = state.beats[i + 1]?.start ?? state.rig.duration;
-      const t = now - b.start, run = b.action === "run";
+      let gaitName = b.action, from = b.start;
+      if (!moving(gaitName)) {
+        gaitName = b.then;
+        from += Math.max(1, Math.min(2.4, end - b.start));
+        if (!moving(gaitName) || now < from || end - from < 0.8) return null;
+      }
+      const t = now - from, run = gaitName === "run";
       const weight = smooth(0, 0.35, t) * (1 - smooth(end - 0.35, end, now));
       return { t, run, weight, freq: run ? 1.9 : 1.0 };
     }
