@@ -1,128 +1,357 @@
-// Εξαγωγή MP4 (H.264 + AAC) καρέ προς καρέ με WebCodecs/Mediabunny. Δεν εξαρτάται από την ταχύτητα της συσκευής.
+// Deterministic MP4 export with WebCodecs + Mediabunny.
+// Canvas frames and the exact preview audio asset are encoded on one timeline.
 
-    const FPS = 30;
-    const recordLive = $("btnExport").onclick; // η παλιά εγγραφή, μόνο ως εφεδρεία
-    const liveMouthLevel = mouthLevel;
+const EXPORT_FPS = 30;
+const liveExportHandler = $("btnExport").onclick;
+const liveMouthLevel = mouthLevel;
 
-    // Χωρίς ζωντανό analyser: η ένταση βγαίνει από τα δείγματα του ήχου
-    mouthLevel = function () {
-      const o = state.offline;
-      if (!o) return liveMouthLevel();
-      if (!o.samples) return null;
-      const end = Math.floor(state.audioEl.currentTime * o.rate), d = o.samples.subarray(Math.max(0, end - 2048), Math.max(1, end));
-      let sum = 0;
-      for (const v of d) sum += v * v;
-      return Math.min(1, Math.sqrt(sum / d.length) * 128 / 30);
+mouthLevel = function () {
+  const offline = state.offline;
+  if (!offline) return liveMouthLevel();
+  if (!offline.samples) return null;
+
+  const end = Math.floor((state.audioEl?.currentTime || 0) * offline.rate);
+  const from = Math.max(0, end - 2048);
+  const to = Math.max(from + 1, end);
+  const samples = offline.samples.subarray(from, to);
+
+  if (!samples.length) return 0;
+
+  let sum = 0;
+  for (const sample of samples) sum += sample * sample;
+  return Math.min(1, Math.sqrt(sum / samples.length) * 128 / 30);
+};
+
+function loadExportScript(src) {
+  return new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = src;
+    script.onload = resolve;
+    script.onerror = () => reject(new Error("Could not load " + src));
+    document.head.appendChild(script);
+  });
+}
+
+async function canExportMp4() {
+  if (!window.VideoEncoder || !window.Mediabunny) return false;
+
+  const M = window.Mediabunny;
+  const videoSupported = await M.canEncodeVideo("avc", {
+    width: canvas.width,
+    height: canvas.height
+  });
+
+  if (!videoSupported) return false;
+
+  // If a preview has audio, the exact Blob used by that preview is mandatory.
+  if (state.audioEl && !(state.audioBlob instanceof Blob)) {
+    throw new Error(
+      "The preview audio source is missing. Rebuild the voice track before exporting."
+    );
+  }
+
+  if (!state.audioEl) return true;
+
+  if (await M.canEncodeAudio("aac")) return true;
+
+  // AAC fallback for browsers without a native AAC WebCodecs encoder.
+  if (!window.MediabunnyAacEncoder) {
+    await loadExportScript("js/vendor/mediabunny-aac-encoder.min.js");
+  }
+
+  if (!window.MediabunnyAacEncoder) return false;
+
+  window.MediabunnyAacEncoder.registerAacEncoder();
+  return M.canEncodeAudio("aac");
+}
+
+function copyAudioSegment(buffer, start, length) {
+  const segment = new AudioBuffer({
+    length,
+    numberOfChannels: buffer.numberOfChannels,
+    sampleRate: buffer.sampleRate
+  });
+
+  for (let channel = 0; channel < buffer.numberOfChannels; channel++) {
+    const samples = buffer.getChannelData(channel).subarray(start, start + length);
+    segment.copyToChannel(samples, channel);
+  }
+
+  return segment;
+}
+
+function withExportTimeout(promise, ms, message) {
+  let timer;
+
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(message)), ms);
+    })
+  ]).finally(() => clearTimeout(timer));
+}
+
+async function renderMobileMp4() {
+  const M = window.Mediabunny;
+  const liveAudio = state.audioEl;
+  const snapshot = {
+    audioEl: liveAudio,
+    time: state.time,
+    playing: state.playing,
+    audioTime: liveAudio?.currentTime ?? 0,
+    wasAudioPlaying: Boolean(liveAudio && !liveAudio.paused),
+    transition: state.transition,
+    test: state.test,
+    smoothAt: state.smoothAt,
+    offline: state.offline
+  };
+
+  let output = null;
+  let outputStarted = false;
+
+  try {
+    let audio = null;
+
+    if (liveAudio) {
+      if (!(state.audioBlob instanceof Blob)) {
+        throw new Error("The audio file required for MP4 export is unavailable.");
+      }
+
+      audio = await audioContext().decodeAudioData(
+        await state.audioBlob.arrayBuffer()
+      );
+
+      if (!Number.isFinite(audio.duration) || audio.duration <= 0) {
+        throw new Error("The audio track has an invalid duration.");
+      }
+    }
+
+    const duration = audio ? audio.duration : Number(state.rig.duration);
+
+    if (!Number.isFinite(duration) || duration <= 0 || duration > 90.5) {
+      throw new Error("The video duration is invalid or exceeds 90 seconds.");
+    }
+
+    output = new M.Output({
+      format: new M.Mp4OutputFormat({ fastStart: "in-memory" }),
+      target: new M.BufferTarget()
+    });
+
+    const video = new M.CanvasSource(canvas, {
+      codec: "avc",
+      fullCodecString: "avc1.42E01F",
+      bitrate: 5_000_000,
+      keyFrameInterval: 2
+    });
+
+    output.addVideoTrack(video, { frameRate: EXPORT_FPS });
+
+    const sound = audio
+      ? new M.AudioBufferSource({ codec: "aac", bitrate: 192_000 })
+      : null;
+
+    if (sound) output.addAudioTrack(sound);
+
+    liveAudio?.pause();
+
+    state.offline = audio
+      ? { samples: audio.getChannelData(0), rate: audio.sampleRate }
+      : null;
+
+    const clock = {
+      currentTime: 0,
+      paused: false,
+      duration
     };
 
-    function loadScript(src) {
-      return new Promise((resolve, reject) => {
-        const s = Object.assign(document.createElement("script"), { src, onload: resolve, onerror: () => reject(new Error("Could not load " + src)) });
-        document.head.appendChild(s);
-      });
+    if (liveAudio) state.audioEl = clock;
+
+    state.time = 0;
+    state.transition = null;
+    state.test = null;
+    state.smoothAt = undefined;
+    state.exporting = true;
+    state.frameExporting = true;
+
+    await withExportTimeout(
+      output.start(),
+      20_000,
+      "The MP4 output could not be initialized."
+    );
+    outputStarted = true;
+
+    const totalFrames = Math.ceil(duration * EXPORT_FPS);
+    let audioFramesSent = 0;
+
+    for (let frame = 0; frame < totalFrames; frame++) {
+      throwIfCancelled();
+
+      const timestamp = frame / EXPORT_FPS;
+      clock.currentTime = timestamp;
+      state.time = timestamp;
+
+      // Render exactly one deterministic frame before giving it to the encoder.
+      drawStage(timestamp);
+
+      await withExportTimeout(
+        video.add(timestamp, 1 / EXPORT_FPS),
+        20_000,
+        "The H.264 video encoder stopped responding."
+      );
+
+      // Feed audio sequentially in one-second chunks on the same timeline.
+      while (
+        sound &&
+        audioFramesSent < audio.length &&
+        audioFramesSent / audio.sampleRate <= timestamp
+      ) {
+        const length = Math.min(
+          audio.sampleRate,
+          audio.length - audioFramesSent
+        );
+
+        await withExportTimeout(
+          sound.add(copyAudioSegment(audio, audioFramesSent, length)),
+          20_000,
+          "The AAC audio encoder stopped responding."
+        );
+
+        audioFramesSent += length;
+      }
+
+      if (frame % EXPORT_FPS === 0) {
+        const percent = Math.min(99, Math.round((frame / totalFrames) * 100));
+        setStatus(`Encoding mobile MP4… ${percent}% · ${timestamp.toFixed(1)}s / ${duration.toFixed(1)}s`);
+        await new Promise(resolve => setTimeout(resolve, 0));
+      }
     }
 
-    async function canMakeMp4() {
-      if (!window.VideoEncoder || !window.Mediabunny) return false;
-      if (!(await Mediabunny.canEncodeVideo("avc", { width: canvas.width, height: canvas.height }))) return false;
-      if (!state.audioBlob || !state.audioEl) return true;
-      if (await Mediabunny.canEncodeAudio("aac")) return true;
-      // π.χ. Firefox ή Linux: κωδικοποιητής AAC σε WebAssembly
-      if (!window.MediabunnyAacEncoder) await loadScript("js/vendor/mediabunny-aac-encoder.min.js");
-      MediabunnyAacEncoder.registerAacEncoder();
-      return Mediabunny.canEncodeAudio("aac");
+    await withExportTimeout(
+      output.finalize(),
+      90_000,
+      "The MP4 encoder did not finish in time."
+    );
+
+    const encoded = output.target?.buffer;
+
+    if (!(encoded instanceof ArrayBuffer) || encoded.byteLength < 1024) {
+      throw new Error("The MP4 encoder returned an empty or invalid file.");
     }
 
-    function audioSlice(buffer, from, length) {
-      const part = new AudioBuffer({ length, numberOfChannels: buffer.numberOfChannels, sampleRate: buffer.sampleRate });
-      for (let c = 0; c < buffer.numberOfChannels; c++) part.copyToChannel(buffer.getChannelData(c).subarray(from, from + length), c);
-      return part;
-    }
+    return new Blob([encoded], { type: "video/mp4" });
 
-    // Κάποιοι browsers δηλώνουν ότι κωδικοποιούν H.264 αλλά κολλάνε: δεν περιμένουμε για πάντα
-    const STALL = "The MP4 encoder stopped responding";
-    function within(promise, ms = 20000) {
-      let timer;
-      return Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(STALL)), ms); })])
-        .finally(() => clearTimeout(timer));
-    }
-
-    async function renderMp4() {
-      const M = Mediabunny, live = state.audioEl;
-      const audio = live && state.audioBlob ? await audioContext().decodeAudioData(await state.audioBlob.arrayBuffer()) : null;
-      const duration = audio ? audio.duration : state.rig.duration;
-      const output = new M.Output({ format: new M.Mp4OutputFormat({ fastStart: "in-memory" }), target: new M.BufferTarget() });
-      const video = new M.CanvasSource(canvas, { codec: "avc", fullCodecString: "avc1.42E01F", bitrate: 5e6, keyFrameInterval: 2 });
-      output.addVideoTrack(video, { frameRate: FPS });
-      const sound = audio ? new M.AudioBufferSource({ codec: "aac", bitrate: 128e3 }) : null;
-      if (sound) output.addAudioTrack(sound);
-      live?.pause();
-      state.offline = audio ? { samples: audio.getChannelData(0), rate: audio.sampleRate } : {};
-      const clock = { currentTime: 0, paused: false, duration }; // ό,τι διαβάζει η σχεδίαση από τον ήχο
-      if (live) state.audioEl = clock;
-      state.transition = state.test = null;
-      state.smoothAt = undefined;
+  } catch (error) {
+    if (output && outputStarted) {
       try {
-        await within(output.start());
-        const frames = Math.ceil(duration * FPS);
-        let sent = 0;
-        for (let i = 0; i < frames; i++) {
-          throwIfCancelled();
-          const t = i / FPS;
-          clock.currentTime = state.time = t;
-          drawStage(t);
-          await within(video.add(t, 1 / FPS));
-          // ήχος σε κομμάτια του 1 δευτερολέπτου, παράλληλα με την εικόνα
-          while (sound && sent < audio.length && sent / audio.sampleRate <= t) {
-            const length = Math.min(audio.sampleRate, audio.length - sent);
-            await within(sound.add(audioSlice(audio, sent, length)));
-            sent += length;
-          }
-          if (i % 6 === 0) await new Promise((r) => setTimeout(r)); // να ανανεώνεται η οθόνη
-        }
-        await within(output.finalize(), 45000);
-        return new Blob([output.target.buffer], { type: "video/mp4" });
-      } catch (e) {
-        within(output.cancel(), 3000).catch(() => {}); // δεν περιμένουμε κολλημένο κωδικοποιητή
-        throw e;
-      } finally {
-        state.offline = null;
-        if (live) { state.audioEl = live; live.currentTime = 0; live.play().catch(() => {}); }
-      }
+        await withExportTimeout(
+          output.cancel(),
+          3_000,
+          "MP4 encoder cancellation timed out."
+        );
+      } catch {}
     }
 
-    $("btnExport").onclick = () => busy(async () => {
-      if (!state.rig) throw new Error("There is nothing to export yet.");
-      if (state.exporting) return;
-      setWorkflowStep(3);
-      let ok = false;
-      try { ok = $("exportMode").value !== "live" && await within(canMakeMp4()); } catch (e) { log("MP4 check failed: " + e.message); }
-      if (!ok) {
-        log("Recording live; the file may not play on every phone.");
-        return recordLive();
-      }
-      state.exporting = true;
-      try {
-        setStatus("Creating your MP4… You can keep this tab open.");
-        const blob = await renderMp4(), link = $("downloadLink");
-        if (link.href.startsWith("blob:")) URL.revokeObjectURL(link.href);
-        link.href = URL.createObjectURL(blob);
-        link.download = "ai-reel.mp4";
-        link.style.display = "inline-block";
-        link.textContent = `Save ai-reel.mp4 (${(blob.size / 1048576).toFixed(1)} MB)`;
-        setStatus("Export complete. Press “Save ai-reel.mp4”.", "ok");
-      } catch (e) {
-        if (e.message !== STALL) throw e;
-        // θυμόμαστε ότι εδώ δεν δουλεύει και συνεχίζουμε με ζωντανή εγγραφή
-        $("exportMode").value = "live";
-        try { localStorage.setItem("reel-export", "live"); } catch {}
-        log(STALL + ". Switching to live recording.");
-        state.exporting = false;
-        return recordLive();
-      } finally {
-        state.exporting = false;
-      }
-    }, $("btnExport"));
+    throw error;
 
-    try { if (localStorage.getItem("reel-export") === "live") $("exportMode").value = "live"; } catch {}
-    $("exportMode").onchange = () => { try { localStorage.setItem("reel-export", $("exportMode").value); } catch {} };
+  } finally {
+    state.audioEl = snapshot.audioEl;
+    state.time = snapshot.time;
+    state.playing = snapshot.playing;
+    state.transition = snapshot.transition;
+    state.test = snapshot.test;
+    state.smoothAt = snapshot.smoothAt;
+    state.offline = snapshot.offline;
+    state.frameExporting = false;
+    state.exporting = false;
+
+    if (liveAudio) {
+      try {
+        liveAudio.currentTime = snapshot.audioTime;
+      } catch {}
+
+      if (snapshot.wasAudioPlaying) {
+        liveAudio.play().catch(() => {});
+      } else {
+        liveAudio.pause();
+      }
+    }
+  }
+}
+
+function downloadMp4(blob) {
+  if (!(blob instanceof Blob) || blob.size < 1024) {
+    throw new Error("The MP4 file is empty.");
+  }
+
+  const link = $("downloadLink");
+
+  if (link.href && link.href.startsWith("blob:")) {
+    URL.revokeObjectURL(link.href);
+  }
+
+  link.href = URL.createObjectURL(blob);
+  link.download = "ai-reel-mobile.mp4";
+  link.style.display = "inline-block";
+  link.textContent =
+    `Save ai-reel-mobile.mp4 (${(blob.size / 1048576).toFixed(2)} MB)`;
+
+  setStatus("Mobile-compatible MP4 ready. Save the file to test it on your phone.", "ok");
+}
+
+// Explicit live fallback only. It is not silently selected when MP4 encoding fails,
+// because MediaRecorder may produce a container/codec combination unsupported by phones.
+$("btnExport").onclick = () => {
+  if ($("exportMode").value === "live") {
+    log("Live recording selected. Mobile playback compatibility is not guaranteed.");
+    return liveExportHandler();
+  }
+
+  return busy(async () => {
+    if (!state.rig) throw new Error("There is nothing to export yet.");
+    if (state.exporting) return;
+
+    setWorkflowStep(3);
+    state.exporting = true;
+
+    try {
+      setStatus("Checking H.264 and AAC encoder support…");
+
+      const supported = await withExportTimeout(
+        canExportMp4(),
+        20_000,
+        "Checking MP4 encoder support timed out."
+      );
+
+      if (!supported) {
+        throw new Error(
+          "This browser cannot create the required H.264/AAC MP4. " +
+          "Try the latest Chrome, Edge or Safari. Live recording is available as a less compatible fallback."
+        );
+      }
+
+      setStatus("Preparing H.264 + AAC MP4…");
+      const blob = await renderMobileMp4();
+      downloadMp4(blob);
+
+    } catch (error) {
+      log("MP4 export: " + (error.message || error));
+      throw error;
+
+    } finally {
+      state.exporting = false;
+      state.frameExporting = false;
+    }
+  }, $("btnExport"));
+};
+
+try {
+  if (localStorage.getItem("reel-export") === "live") {
+    $("exportMode").value = "live";
+  }
+} catch {}
+
+$("exportMode").onchange = () => {
+  try {
+    localStorage.setItem("reel-export", $("exportMode").value);
+  } catch {}
+};
