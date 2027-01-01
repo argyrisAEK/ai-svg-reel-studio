@@ -14,6 +14,7 @@
       state.audioEl = null;
       state.analyser = null;
       state.dest = null;
+      state.audioBlob = null;
       state.words = [];
       state.beats = [];
       await generateRig();
@@ -124,6 +125,8 @@
       state.dest = ac.createMediaStreamDestination();
       for (const out of [state.analyser, state.dest, ac.destination]) src.connect(out);
       state.audioEl = el;
+      // Keep the exact audio asset for deterministic frame-by-frame MP4 export.
+      state.audioBlob = blob;
       state.words = [];
       state.beats = [];
       state.playing = true;
