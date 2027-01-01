@@ -39,6 +39,14 @@
       return part;
     }
 
+    // Κάποιοι browsers δηλώνουν ότι κωδικοποιούν H.264 αλλά κολλάνε: δεν περιμένουμε για πάντα
+    const STALL = "The MP4 encoder stopped responding";
+    function within(promise, ms = 20000) {
+      let timer;
+      return Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(STALL)), ms); })])
+        .finally(() => clearTimeout(timer));
+    }
+
     async function renderMp4() {
       const M = Mediabunny, live = state.audioEl;
       const audio = live && state.audioBlob ? await audioContext().decodeAudioData(await state.audioBlob.arrayBuffer()) : null;
@@ -55,7 +63,7 @@
       state.transition = state.test = null;
       state.smoothAt = undefined;
       try {
-        await output.start();
+        await within(output.start());
         const frames = Math.ceil(duration * FPS);
         let sent = 0;
         for (let i = 0; i < frames; i++) {
@@ -63,19 +71,19 @@
           const t = i / FPS;
           clock.currentTime = state.time = t;
           drawStage(t);
-          await video.add(t, 1 / FPS);
+          await within(video.add(t, 1 / FPS));
           // ήχος σε κομμάτια του 1 δευτερολέπτου, παράλληλα με την εικόνα
           while (sound && sent < audio.length && sent / audio.sampleRate <= t) {
             const length = Math.min(audio.sampleRate, audio.length - sent);
-            await sound.add(audioSlice(audio, sent, length));
+            await within(sound.add(audioSlice(audio, sent, length)));
             sent += length;
           }
           if (i % 6 === 0) await new Promise((r) => setTimeout(r)); // να ανανεώνεται η οθόνη
         }
-        await output.finalize();
+        await within(output.finalize(), 45000);
         return new Blob([output.target.buffer], { type: "video/mp4" });
       } catch (e) {
-        await output.cancel().catch(() => {});
+        within(output.cancel(), 3000).catch(() => {}); // δεν περιμένουμε κολλημένο κωδικοποιητή
         throw e;
       } finally {
         state.offline = null;
@@ -88,9 +96,9 @@
       if (state.exporting) return;
       setWorkflowStep(3);
       let ok = false;
-      try { ok = await canMakeMp4(); } catch (e) { log("MP4 check failed: " + e.message); }
+      try { ok = $("exportMode").value !== "live" && await within(canMakeMp4()); } catch (e) { log("MP4 check failed: " + e.message); }
       if (!ok) {
-        log("This browser cannot encode MP4 (H.264). Recording live instead; the file may not play on every phone.");
+        log("Recording live; the file may not play on every phone.");
         return recordLive();
       }
       state.exporting = true;
@@ -103,7 +111,18 @@
         link.style.display = "inline-block";
         link.textContent = `Save ai-reel.mp4 (${(blob.size / 1048576).toFixed(1)} MB)`;
         setStatus("Export complete. Press “Save ai-reel.mp4”.", "ok");
+      } catch (e) {
+        if (e.message !== STALL) throw e;
+        // θυμόμαστε ότι εδώ δεν δουλεύει και συνεχίζουμε με ζωντανή εγγραφή
+        $("exportMode").value = "live";
+        try { localStorage.setItem("reel-export", "live"); } catch {}
+        log(STALL + ". Switching to live recording.");
+        state.exporting = false;
+        return recordLive();
       } finally {
         state.exporting = false;
       }
     }, $("btnExport"));
+
+    try { if (localStorage.getItem("reel-export") === "live") $("exportMode").value = "live"; } catch {}
+    $("exportMode").onchange = () => { try { localStorage.setItem("reel-export", $("exportMode").value); } catch {} };
