@@ -37,6 +37,9 @@
     // FIX: ασφαλές render loop με try/catch — δεν πεθαίνει σε ένα σφάλμα
     function drawFrame(now) {
       requestAnimationFrame(drawFrame);
+      // Frame-by-frame export owns the canvas; the preview loop must not overwrite
+      // an encoded frame between drawStage() and Mediabunny's capture.
+      if (state.frameExporting) return;
       try {
         if (!state.rig || !state.parts) { drawIdleFrame(); return; }
         const dt = Math.max(0, now - state.last) / 1000;
