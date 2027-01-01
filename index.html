@@ -88,6 +88,8 @@
       <section data-panel="3" hidden>
       <h2>Your video</h2>
       <p class="hint">Watch the preview, then press “Download video”. The export takes as long as the video itself.</p>
+      <label for="exportMode">Export method</label>
+      <select id="exportMode"><option value="auto">MP4, frame by frame (recommended)</option><option value="live">Live recording (if MP4 gets stuck)</option></select>
       <div class="btns"><button class="secondary" data-go="2">← Edit script</button></div>
       </section>
 
@@ -197,6 +199,8 @@
   <script src="js/07-props.js"></script>
   <script src="js/08-ux.js"></script>
   <script src="app.js"></script>
+  <script src="js/vendor/mediabunny.min.js"></script>
+  <script src="js/13-export.js"></script>
   <script src="js/09-cards.js"></script>
 </body>
 </html>
