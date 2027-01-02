@@ -298,51 +298,158 @@ function downloadMp4(blob) {
   setStatus("Mobile-compatible MP4 ready. Save the file to test it on your phone.", "ok");
 }
 
-// Explicit live fallback only. It is not silently selected when MP4 encoding fails,
-// because MediaRecorder may produce a container/codec combination unsupported by phones.
-$("btnExport").onclick = () => {
-  if ($("exportMode").value === "live") {
-    log("Live recording selected. Mobile playback compatibility is not guaranteed.");
-    return liveExportHandler();
+// Cross-browser export: deterministic MP4 when WebCodecs is available;
+// otherwise use the browser's native MediaRecorder format (normally WebM in Firefox).
+async function recordWithMediaRecorder() {
+  const audio = state.audioEl;
+  if (!canvas.captureStream || !window.MediaRecorder) {
+    throw new Error("This browser does not support canvas video recording.");
   }
 
-  return busy(async () => {
-    if (!state.rig) throw new Error("There is nothing to export yet.");
-    if (state.exporting) return;
+  const candidates = [
+    "video/mp4;codecs=avc1.42E01F,mp4a.40.2",
+    "video/mp4;codecs=avc1,mp4a.40.2",
+    "video/webm;codecs=vp9,opus",
+    "video/webm;codecs=vp8,opus",
+    "video/webm"
+  ];
+  const mimeType = candidates.find(type => {
+    try { return MediaRecorder.isTypeSupported(type); } catch { return false; }
+  });
+  if (!mimeType) throw new Error("This browser does not expose a supported MP4 or WebM recording format.");
 
-    setWorkflowStep(3);
-    state.exporting = true;
+  const stream = canvas.captureStream(EXPORT_FPS);
+  if (audio) {
+    const audioTracks = state.dest?.stream?.getAudioTracks?.() || [];
+    audioTracks.forEach(track => stream.addTrack(track));
+  }
 
-    try {
-      setStatus("Checking H.264 and AAC encoder support…");
+  const chunks = [];
+  let recorder;
+  try {
+    recorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 6_000_000 });
+  } catch (error) {
+    stream.getTracks().forEach(track => track.stop());
+    throw new Error("The browser could not initialize its video recorder: " + error.message);
+  }
 
-      const supported = await withExportTimeout(
-        canExportMp4(),
-        20_000,
-        "Checking MP4 encoder support timed out."
-      );
+  const actualType = recorder.mimeType || mimeType;
+  const extension = actualType.toLowerCase().startsWith("video/mp4") ? "mp4" : "webm";
+  const duration = audio && Number.isFinite(audio.duration) && audio.duration > 0
+    ? audio.duration
+    : Number(state.rig.duration);
+  if (!Number.isFinite(duration) || duration <= 0) {
+    stream.getTracks().forEach(track => track.stop());
+    throw new Error("The video duration is invalid.");
+  }
 
-      if (!supported) {
-        throw new Error(
-          "This browser cannot create the required H.264/AAC MP4. " +
-          "Try the latest Chrome, Edge or Safari. Live recording is available as a less compatible fallback."
-        );
+  const previous = {
+    time: state.time,
+    playing: state.playing,
+    audioTime: audio?.currentTime ?? 0,
+    audioPaused: audio?.paused ?? true,
+    audioLoop: audio?.loop
+  };
+
+  let stopTimer;
+  const completed = new Promise((resolve, reject) => {
+    recorder.addEventListener("dataavailable", event => {
+      if (event.data?.size) chunks.push(event.data);
+    });
+    recorder.addEventListener("stop", resolve, { once: true });
+    recorder.addEventListener("error", event => {
+      reject(new Error("Recording failed: " + (event.error?.message || "unknown error")));
+    }, { once: true });
+  });
+
+  try {
+    state.playing = true;
+    state.time = 0;
+    if (audio) {
+      audio.loop = false;
+      audio.currentTime = 0;
+      try { await audio.play(); } catch {
+        throw new Error("Audio playback was blocked. Press play once, then retry the export.");
       }
+    }
 
+    setStatus(`Recording ${extension.toUpperCase()} in real time for ${duration.toFixed(1)}s. Keep this tab active…`);
+    recorder.start(1000);
+    stopTimer = setTimeout(() => {
+      if (recorder.state !== "inactive") recorder.stop();
+    }, duration * 1000 + 300);
+
+    await withExportTimeout(completed, (duration + 15) * 1000,
+      "The recording did not finish. Keep the app in the foreground and try again.");
+    const blob = new Blob(chunks, { type: actualType.split(";")[0] });
+    if (blob.size < 1024) throw new Error("The recorder produced an empty or invalid video file.");
+
+    const link = $("downloadLink");
+    if (link.href?.startsWith("blob:")) URL.revokeObjectURL(link.href);
+    link.href = URL.createObjectURL(blob);
+    link.download = `ai-rigged-reel.${extension}`;
+    link.style.display = "inline-block";
+    link.textContent = `Download ${link.download} (${(blob.size / 1048576).toFixed(2)} MB)`;
+    setStatus(`Export complete: ${extension.toUpperCase()} · ${(blob.size / 1048576).toFixed(2)} MB`, "ok");
+    if (extension === "webm") {
+      log("This browser exported WebM. For MP4, use a browser with H.264/AAC WebCodecs support.");
+    }
+  } finally {
+    clearTimeout(stopTimer);
+    if (recorder.state !== "inactive") {
+      try { recorder.stop(); } catch {}
+    }
+    stream.getTracks().forEach(track => track.stop());
+    state.time = previous.time;
+    state.playing = previous.playing;
+    if (audio) {
+      audio.loop = previous.audioLoop;
+      try { audio.currentTime = previous.audioTime; } catch {}
+      if (previous.audioPaused) audio.pause();
+      else audio.play().catch(() => {});
+    }
+  }
+}
+
+$("btnExport").onclick = () => busy(async () => {
+  if (!state.rig) throw new Error("There is nothing to export yet.");
+  if (state.exporting) return;
+
+  setWorkflowStep(3);
+  state.exporting = true;
+  try {
+    const mode = $("exportMode")?.value || "auto";
+    let supported = false;
+
+    if (mode !== "live" && window.VideoEncoder && window.Mediabunny) {
+      setStatus("Checking H.264 and AAC encoder support…");
+      try {
+        supported = await withExportTimeout(
+          canExportMp4(), 20_000, "Checking MP4 encoder support timed out."
+        );
+      } catch (error) {
+        log("MP4 capability check: " + (error.message || error));
+      }
+    }
+
+    if (supported) {
       setStatus("Preparing H.264 + AAC MP4…");
       const blob = await renderMobileMp4();
       downloadMp4(blob);
-
-    } catch (error) {
-      log("MP4 export: " + (error.message || error));
-      throw error;
-
-    } finally {
-      state.exporting = false;
-      state.frameExporting = false;
+    } else {
+      if (mode !== "live") {
+        log("Frame-by-frame MP4 encoding is unavailable here; switching to native browser recording.");
+      }
+      await recordWithMediaRecorder();
     }
-  }, $("btnExport"));
-};
+  } catch (error) {
+    log("Video export: " + (error.message || error));
+    throw error;
+  } finally {
+    state.exporting = false;
+    state.frameExporting = false;
+  }
+}, $("btnExport"));
 
 try {
   if (localStorage.getItem("reel-export") === "live") {
